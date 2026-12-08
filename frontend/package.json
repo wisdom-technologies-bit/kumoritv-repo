@@ -11,7 +11,6 @@
     "test": "TSX_TSCONFIG_PATH=tsconfig.test.json node --import tsx --import ./test-harness/register-dom.mjs --test $(find app -name '*.test.ts' -o -name '*.test.tsx' | sort)"
   },
   "dependencies": {
-    "@swc/helpers": "^0.5.5",
     "@reduxjs/toolkit": "^2.2.5",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.118.0",
@@ -37,9 +36,6 @@
     "server-only": "^0.0.1",
     "sharp": "^0.33.3",
     "swiper": "^11.0.6"
-  },
-  "overrides": {
-    "@swc/helpers": "^0.5.5"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.16",

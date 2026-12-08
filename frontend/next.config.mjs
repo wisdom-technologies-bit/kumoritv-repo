@@ -6,18 +6,6 @@ const nextConfig = {
   eslint: {
     ignoreDuringBuilds: true,
   },
-  // Enzonic runs the app from /var/task. Next 14.2 requires
-  // `@swc/helpers/_/_interop_require_default` from its own compiled CJS
-  // (next/dist/shared/lib/constants.js), and a file tracer cannot follow that
-  // require because it goes through Next's require hook. If a deploy packages a
-  // traced bundle, the globs below put the whole package in it. In Next 14 this
-  // key lives under `experimental`; at the top level it is ignored with a
-  // "Unrecognized key" warning, which is how it was first written here.
-  experimental: {
-    outputFileTracingIncludes: {
-      '/**': ['./node_modules/@swc/helpers/**'],
-    },
-  },
   async redirects() {
     return [
       {
