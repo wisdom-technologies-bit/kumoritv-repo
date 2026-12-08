@@ -152,17 +152,6 @@ function HeroCarousel({
     setAutoPlayTrailer(!autoPlayTrailer);
   }
 
-  function handleBcgImgTransition(e: { target: { outerText: string } }) {
-    setPage([
-      animesList.findIndex(
-        (item) => displayTitle(item.title) == e.target.outerText
-      ),
-      animesList.findIndex(
-        (item) => displayTitle(item.title) == e.target.outerText
-      ),
-    ]);
-  }
-
   return (
     <section id={styles.hero_section_container}>
       {/* CAROUSEL OF BCG IMG AND MEDIA TITLE*/}
@@ -404,7 +393,12 @@ function HeroCarousel({
                   >
                     <ListItemHeroCarousel
                       animeInfo={item as MediaData}
-                      handleFunction={handleBcgImgTransition as () => void}
+                      // The index, the same way the desktop rail does it. This
+                      // used to read the tapped element's rendered text and look
+                      // for the title in it, which is empty on the cover image and
+                      // is one of three language spans on the title, so the lookup
+                      // returned -1 and the wrap landed on the LAST show.
+                      handleFunction={() => setPage([key, key])}
                     />
                   </SwiperSlide>
                 ))}
