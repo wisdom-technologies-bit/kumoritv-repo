@@ -4,13 +4,14 @@ import * as anilistMedias from "@/app/lib/anilist/medias.server";
 import styles from "../../footerComponent.module.css";
 import Link from "next/link";
 import AnimeTitle from "@/app/lib/titles/AnimeTitle";
+import { readAnilistToken } from "@/app/lib/anilist/tokenCookie";
 
 async function AiringThisWeek() {
-  const accessTokenCookie = cookies().get("access_token")?.value;
-
-  const userAuthorization = accessTokenCookie
-    ? JSON.parse(accessTokenCookie).accessToken
-    : undefined;
+  // Same cookie, two formats: JSON in the implicit flow and an encrypted `v1.`
+  // value in the code flow. JSON.parse threw on the second and took the footer
+  // down with it.
+  const userAuthorization =
+    readAnilistToken(cookies().get("access_token")?.value)?.accessToken ?? undefined;
 
   const animesReleasingList = await anilistMedias.getReleasingThisWeek({
     type: "ANIME",
@@ -22,7 +23,7 @@ async function AiringThisWeek() {
       <h5>Airing This Week</h5>
 
       <ul className={`${styles.grid_template} display_grid`}>
-        {animesReleasingList ? (
+        {animesReleasingList.length > 0 ? (
           animesReleasingList.slice(0, 10).map((media, key) => (
             <li key={key}>
               <Link href={`/media/${media.id}`}>

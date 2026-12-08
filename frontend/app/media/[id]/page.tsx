@@ -11,7 +11,7 @@ import { convertFromUnix, getMediaReleaseDate } from "@/app/lib/formatDateUnix";
 import MediaRelatedContainer from "./components/MediaRelatedContainer";
 import PageHeading from "./components/PageHeading";
 import Reviews from "./components/Reviews";
-import { getMediaInfo } from "@/app/lib/anilist/medias.server";
+import { getMediaInfo, getMediaInfoForPage } from "@/app/lib/anilist/medias.server";
 import { animeName, buildMediaCanonical, buildMediaDescription, buildMediaTitle } from "@/app/lib/seo/titles";
 import { absoluteUrl } from "@/app/lib/seo/text";
 import { anilistStartDateIso, buildMediaJsonLd } from "@/app/lib/seo/jsonld";
@@ -89,7 +89,7 @@ export default async function MediaPage({
   // request so the server and the client render the same src.
   const pageOrigin = originFromHeaders(requestHeaders);
 
-  const mediaInfo = (await getMediaInfo({ id: Number(params.id) })) as MediaDataFullInfo | null;
+  const mediaInfo = (await getMediaInfoForPage({ id: Number(params.id) })) as MediaDataFullInfo | null;
   if (!mediaInfo) {
     notFound();
     return null;

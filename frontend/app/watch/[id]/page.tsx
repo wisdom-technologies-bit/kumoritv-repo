@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { cookies } from "next/headers";
 import styles from "./page.module.css";
 import * as MediaCardExpanded from "@/app/components/MediaCards/MediaInfoExpandedWithCover";
-import { getMediaInfo } from "@/app/lib/anilist/medias.server";
+import { getMediaInfo, getMediaInfoForPage } from "@/app/lib/anilist/medias.server";
 import { getEpisodeSeo } from "@/app/lib/seo/episode-seo";
 import { ogImageUrl } from "@/app/lib/seo/og-image";
 import { buildWatchJsonLd } from "@/app/lib/seo/jsonld";
@@ -121,7 +121,9 @@ export default async function WatchPage({
   };
 }) {
   const id = Number(params.id);
-  const media = await getMediaInfo({ id });
+  // getMediaInfoForPage, not getMediaInfo: a rate limit must reach the error
+  // page with its "Try again", not become a 404 for an anime that exists.
+  const media = await getMediaInfoForPage({ id });
   if (!media) notFound();
   // Prompt 40: null while the flags are off, so nothing is fetched, queried or
   // rendered. The tag itself never enters the repo: it comes from the env.
