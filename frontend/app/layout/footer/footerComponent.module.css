@@ -37,11 +37,11 @@ footer#footer .logo {
     font-size: var(--font-size--small-1);
 }
 
-@media (max-width: 541px) {
-    #info_container a span {
-        display: none;
-    }
-}
+/* Deliberately nothing here that hides `#info_container a span`: the "Airing
+   This Week" rail wraps every title in spans (one per language, see AnimeTitle),
+   so a blanket hide blanked the whole rail on phones while the heading stayed.
+   The Discord pill's own label is handled by the #social_links_container rule
+   below, which is specific enough to win. */
 
 #info_container a:hover {
     color: var(--white-100);
