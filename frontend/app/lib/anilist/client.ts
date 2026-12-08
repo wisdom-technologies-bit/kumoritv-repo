@@ -138,9 +138,18 @@ function logRateLimitOnce(message: string) {
   console.warn(`[AniList] rate limited: ${message}`);
 }
 
-export async function anilistFetch<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+export type AniListFetchOptions = {
+  /** Overrides ANILIST_SLOT_WAIT_MS for this call. 0 = never wait. */
+  waitMs?: number;
+};
+
+export async function anilistFetch<T>(
+  query: string,
+  variables: Record<string, unknown>,
+  options: AniListFetchOptions = {},
+): Promise<T> {
   const key = cacheKey(query, variables);
-  const waited = await acquireSlotWithin(slotWaitBudgetMs());
+  const waited = await acquireSlotWithin(options.waitMs ?? slotWaitBudgetMs());
   if (waited > 0) {
     const cached = stale<T>(key);
     if (cached !== undefined) return cached;

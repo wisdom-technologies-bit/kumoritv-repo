@@ -34,8 +34,34 @@ async function shouldShowAdultContent(explicit?: boolean) {
   return readShowAdultContent();
 }
 
+function cacheParts(name: string, variables: Record<string, unknown>) {
+  return [`anilist:${name}`, ...Object.entries(variables).sort().map(([variable, value]) => `${variable}:${String(value)}`)];
+}
+
+/**
+ * One in-flight fetch per key, shared by every concurrent request.
+ *
+ * `unstable_cache` does not stop two requests that miss at the same moment from
+ * both running the loader, and a cold /schedule loader is 8 AniList calls. On a
+ * busy site twenty visitors arriving together spent 160 calls and emptied the
+ * slot window for everyone. Sharing the promise turns that into one fetch.
+ */
+const inflight = new Map<string, Promise<unknown>>();
+
+function singleFlight<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const running = inflight.get(key) as Promise<T> | undefined;
+  if (running) return running;
+
+  const promise = load().finally(() => inflight.delete(key));
+  inflight.set(key, promise);
+
+  return promise;
+}
+
 function cached<T>(name: string, variables: Record<string, unknown>, ttl: number, load: () => Promise<T>) {
-  return unstable_cache(load, [`anilist:${name}`, ...Object.entries(variables).sort().map(([key, value]) => `${key}:${String(value)}`)], { tags: ['anilist'], revalidate: ttl })();
+  const parts = cacheParts(name, variables);
+
+  return singleFlight(parts.join('|'), () => unstable_cache(load, parts, { tags: ['anilist'], revalidate: ttl })());
 }
 
 export type MediaOptions = {
@@ -309,12 +335,20 @@ async function loadScheduleWindow(from: number, to: number, showAdultContent: bo
 
     let data: AiringPage;
     try {
-      data = await anilistFetch<AiringPage>(requestAiringSchedule(), {
-        page,
-        perPage: SCHEDULE_PER_PAGE,
-        airingAt_greater: from,
-        airingAt_lesser: to,
-      });
+      // Only the first page may wait for a slot. Eight pages each waiting out
+      // the whole budget would hold a page render for twenty seconds; a later
+      // page that finds the window full gives up instead, and the caller falls
+      // back to the last good week.
+      data = await anilistFetch<AiringPage>(
+        requestAiringSchedule(),
+        {
+          page,
+          perPage: SCHEDULE_PER_PAGE,
+          airingAt_greater: from,
+          airingAt_lesser: to,
+        },
+        { waitMs: page === 1 ? undefined : 0 },
+      );
     } catch (error) {
       // A rate limit is not a reason to serve half a page: reuse the last good
       // window when we have one, otherwise say AniList is unavailable.
@@ -343,11 +377,13 @@ export async function getAiringSchedule({ from, to, showAdultContent: explicit }
   const showAdultContent = await shouldShowAdultContent(explicit);
 
   try {
-    const result = await unstable_cache(
-      async () => loadScheduleWindow(window.from, window.to, showAdultContent),
-      ['anilist', 'schedule', key, showAdultContent ? 'adult' : 'clean'],
-      { tags: ['anilist', 'schedule'], revalidate: 300 },
-    )();
+    const result = await singleFlight(`anilist:schedule|${key}|${showAdultContent ? 'adult' : 'clean'}`, () =>
+      unstable_cache(
+        async () => loadScheduleWindow(window.from, window.to, showAdultContent),
+        ['anilist', 'schedule', key, showAdultContent ? 'adult' : 'clean'],
+        { tags: ['anilist', 'schedule'], revalidate: 300 },
+      )(),
+    );
 
     lastGoodSchedule.set(key, { ...result, fetchedAt: Math.floor(Date.now() / 1000) });
     return { items: result.items, ok: true, pages: result.pages, fetchedAt: Math.floor(Date.now() / 1000) };
@@ -370,12 +406,14 @@ export async function getPremieringSoon({ limit = 8, showAdultContent: explicit 
   const to = fuzzy(new Date(now.getTime() + 30 * 86_400_000));
 
   try {
-    const data = await unstable_cache(
-      async () =>
-        anilistFetch<{ Page?: { media?: unknown[] } }>(requestPremieringSoon(), { page: 1, perPage: limit, from, to, ...adultQueryVariables(showAdultContent) }),
-      ['anilist', 'premiering-soon', `${from}:${to}:${limit}:${showAdultContent ? 'adult' : 'clean'}`],
-      { tags: ['anilist', 'schedule'], revalidate: 1800 },
-    )();
+    const data = await singleFlight(`anilist:premiering-soon|${from}:${to}:${limit}:${showAdultContent ? 'adult' : 'clean'}`, () =>
+      unstable_cache(
+        async () =>
+          anilistFetch<{ Page?: { media?: unknown[] } }>(requestPremieringSoon(), { page: 1, perPage: limit, from, to, ...adultQueryVariables(showAdultContent) }),
+        ['anilist', 'premiering-soon', `${from}:${to}:${limit}:${showAdultContent ? 'adult' : 'clean'}`],
+        { tags: ['anilist', 'schedule'], revalidate: 1800 },
+      )(),
+    );
     const items = withoutAdult((data.Page?.media ?? []) as { isAdult?: boolean }[], showAdultContent).slice(0, limit);
     return { items: items as PremieringFetch['items'], ok: true, fetchedAt: Math.floor(Date.now() / 1000) };
   } catch {

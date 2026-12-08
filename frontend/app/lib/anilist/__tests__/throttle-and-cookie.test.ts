@@ -171,3 +171,18 @@ test("a throttled media page raises the throttle instead of 404ing, while the AP
   // The two pages that used to call notFound() now get an honest error.
   await assert.rejects(() => getMediaInfoForPage({ id: 7_702 }), AniListRateLimitedError);
 });
+
+test("concurrent requests share one AniList fetch instead of emptying the window between them", async () => {
+  respondWith({ Page: { airingSchedules: [{ airingAt: 1000, media: { id: 1, title: {}, isAdult: false } }] } });
+
+  // A distinct perPage so this key is not the one the earlier case warmed.
+  const [first, second, third] = await Promise.all([
+    getReleasingThisWeek({ type: "ANIME", perPage: 7 }),
+    getReleasingThisWeek({ type: "ANIME", perPage: 7 }),
+    getReleasingThisWeek({ type: "ANIME", perPage: 7 }),
+  ]);
+
+  assert.equal(calls.length, 1, "three concurrent callers must cost one AniList request");
+  assert.deepEqual(first, second);
+  assert.deepEqual(second, third);
+});
