@@ -448,7 +448,7 @@ export async function GET(
     // ani tracks arrive already in the public shape (its own labels and language
     // codes, provider default first); Anivexa keeps its existing normaliser.
     normalized = winner.subtitles
-      ? { subtitles: winner.subtitles, thumbnails: null }
+      ? { subtitles: winner.subtitles, thumbnails: winner.thumbnails ?? null }
       : normalizeSubtitles(stream.subtitles, winner.json.subtitles, sublang),
     subs = normalized.subtitles,
     intro = normalizeIntroOutro(winner.json, stream),

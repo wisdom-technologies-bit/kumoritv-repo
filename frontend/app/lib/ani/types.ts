@@ -89,6 +89,11 @@ export type AniStreamResponse = {
   /** `[start_seconds, end_seconds]`, or `[0, 0]` when unknown. */
   intro?: [number, number] | number[] | null;
   outro?: [number, number] | number[] | null;
+  /**
+   * The provider's scrub-preview sprite (a WebVTT file). Optional because the API
+   * only started exposing it now; an older response simply has no preview.
+   */
+  thumbnails_vtt?: string | null;
   warnings?: string[];
   mal?: AniMalContext | null;
 };

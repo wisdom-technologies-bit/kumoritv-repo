@@ -30,6 +30,12 @@ export type AniWinner = {
   embedOnly: false;
   /** Already in the public subtitle shape; the route only signs each url. */
   subtitles: PublicSubtitle[];
+  /**
+   * The scrub-preview sprite, in the same shape `normalizeSubtitles` returns, so
+   * the route signs it with one branch for both providers instead of forcing
+   * `thumbnails: null` on the ani path.
+   */
+  thumbnails: { upstreamUrl: string; format: "vtt" } | null;
 };
 
 /**
@@ -131,6 +137,13 @@ export function buildAniWinner(
   const [normalized] = normalizeProviderStreams(json);
   if (!normalized) return null;
 
+  // Only an absolute http(s) url is usable: the route signs it into this app's
+  // own thumbnail proxy, and anything else would sign a broken target.
+  const thumbnailsVtt =
+    typeof stream.thumbnails_vtt === "string" && /^https?:\/\//i.test(stream.thumbnails_vtt.trim())
+      ? stream.thumbnails_vtt.trim()
+      : null;
+
   return {
     provider: ANI_PROVIDER,
     server: normalized.server,
@@ -139,5 +152,6 @@ export function buildAniWinner(
     headers: streamRequestHeaders(normalized),
     embedOnly: false,
     subtitles: mapAniSubtitles(stream.subtitles, sublang, aniProviderName(stream)),
+    thumbnails: thumbnailsVtt ? { upstreamUrl: thumbnailsVtt, format: "vtt" } : null,
   };
 }
