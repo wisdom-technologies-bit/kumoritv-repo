@@ -41,6 +41,19 @@ function stale<T>(key: string): T | undefined {
   return lastGoodResults.get(key) as T | undefined;
 }
 
+/** Stale answers are the point, but the map is per process and must not grow forever. */
+const STALE_LIMIT = 500;
+
+function remember(key: string, value: unknown) {
+  lastGoodResults.delete(key);
+  lastGoodResults.set(key, value);
+  while (lastGoodResults.size > STALE_LIMIT) {
+    const oldest = lastGoodResults.keys().next();
+    if (oldest.done) break;
+    lastGoodResults.delete(oldest.value);
+  }
+}
+
 function normalizeTitles(value: unknown): void {
   if (!value || typeof value !== 'object') return;
   if (Array.isArray(value)) {
@@ -56,16 +69,63 @@ function normalizeTitles(value: unknown): void {
   Object.values(object).forEach(normalizeTitles);
 }
 
-const SLOT_WINDOW_MS = 60000;
-const SLOTS_PER_WINDOW = 24;
+const SLOT_WINDOW_MS = 60_000;
+const SLOT_POLL_MS = 250;
+const DEFAULT_SLOTS_PER_WINDOW = 60;
+const DEFAULT_SLOT_WAIT_MS = 2_500;
+
+/**
+ * Our own budget per minute, deliberately under AniList's 90 so a burst never
+ * reaches their limiter. It used to be 24: one /schedule load is 8 calls, so a
+ * couple of page views emptied the window and every request after that was
+ * answered with an empty list, or with a 404. Override with
+ * ANILIST_SLOTS_PER_MINUTE.
+ */
+function slotBudget(): number {
+  const configured = Number(process.env.ANILIST_SLOTS_PER_MINUTE);
+
+  return Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : DEFAULT_SLOTS_PER_WINDOW;
+}
+
+/** How long one call may wait for a slot before we answer honestly instead. */
+function slotWaitBudgetMs(): number {
+  const configured = Number(process.env.ANILIST_SLOT_WAIT_MS);
+
+  return Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_SLOT_WAIT_MS;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Returns 0 when a slot was taken, otherwise how long to wait for the next one. */
 function acquireSlot(now = Date.now()): number {
   while (requestTimes[0] && now - requestTimes[0] >= SLOT_WINDOW_MS) requestTimes.shift();
-  if (requestTimes.length >= SLOTS_PER_WINDOW) {
+  if (requestTimes.length >= slotBudget()) {
     return Math.max(250, SLOT_WINDOW_MS - (now - (requestTimes[0] as number)) + 10);
   }
   requestTimes.push(now);
+  return 0;
+}
+
+/**
+ * Takes a slot, waiting for one when the window is full.
+ *
+ * Throwing the instant the window filled is what turned a busy minute into "no
+ * results" everywhere: the callers catch, return [], and the page claims the
+ * anime does not exist. Waiting a second and a bit absorbs a burst instead. A
+ * wait longer than the budget is still reported, so a saturated minute is never
+ * hidden behind an empty page.
+ */
+async function acquireSlotWithin(budgetMs: number): Promise<number> {
+  const started = Date.now();
+  let waited = acquireSlot();
+
+  while (waited > 0) {
+    const pause = Math.min(waited, SLOT_POLL_MS);
+    if (Date.now() - started + pause > budgetMs) return waited;
+    await sleep(pause);
+    waited = acquireSlot();
+  }
+
   return 0;
 }
 
@@ -80,7 +140,7 @@ function logRateLimitOnce(message: string) {
 
 export async function anilistFetch<T>(query: string, variables: Record<string, unknown>): Promise<T> {
   const key = cacheKey(query, variables);
-  const waited = acquireSlot();
+  const waited = await acquireSlotWithin(slotWaitBudgetMs());
   if (waited > 0) {
     const cached = stale<T>(key);
     if (cached !== undefined) return cached;
@@ -110,7 +170,7 @@ export async function anilistFetch<T>(query: string, variables: Record<string, u
       if (retryAfter > 3) break;
       retried429 = true;
       await new Promise((resolve) => setTimeout(resolve, Math.max(250, retryAfter * 1000)));
-      if (acquireSlot() > 0) break;
+      if ((await acquireSlotWithin(0)) > 0) break;
     }
     if (response.status === 429) {
       throw new AniListRateLimitedError('AniList rate limited (HTTP 429)', lastRetryAfterMs || 60000);
@@ -125,7 +185,7 @@ export async function anilistFetch<T>(query: string, variables: Record<string, u
       throw new AniListUnavailableError('AniList GraphQL error');
     }
     normalizeTitles(payload.data);
-    lastGoodResults.set(key, payload.data);
+    remember(key, payload.data);
     return payload.data;
   } catch (error) {
     const cached = stale<T>(key);
@@ -136,4 +196,11 @@ export async function anilistFetch<T>(query: string, variables: Record<string, u
     }
     throw new AniListUnavailableError(error instanceof Error ? error.message : 'AniList request failed');
   }
+}
+
+/** Test hook: forget the slot window and every stale result. */
+export function __resetAnilistClientState() {
+  requestTimes.length = 0;
+  lastGoodResults.clear();
+  lastRateLimitLog = 0;
 }

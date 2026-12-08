@@ -12,6 +12,7 @@ import { Metadata } from "next";
 import * as AddToPlaylistButton from "./components/Buttons/AddToFavourites";
 import { checkDeviceIsMobile } from "./lib/checkMobileOrDesktop";
 import { cookies, headers } from "next/headers";
+import { readAnilistToken } from "./lib/anilist/tokenCookie";
 import KeepWatchingSection from "./components/HomePage/KeepWatchingSection";
 import { readTitleLogos } from "./lib/tmdb/fill";
 import PopularMediaSection from "./components/HomePage/PopularMediaSection";
@@ -65,11 +66,11 @@ export default async function Home() {
   // page it is embedded in. Read from the request, never from `window`.
   const pageOrigin = originFromHeaders(requestHeaders);
 
-  const accessTokenCookie = cookies().get("access_token")?.value;
-
-  const userAuthorization = accessTokenCookie
-    ? JSON.parse(accessTokenCookie).accessToken
-    : undefined;
+  // JSON in the implicit flow, `v1.<iv>.<tag>.<ciphertext>` in the code flow.
+  // JSON.parse threw on the second one and took the whole home page down for
+  // every logged-in user; readAnilistToken reads both and never throws.
+  const userAuthorization =
+    readAnilistToken(cookies().get("access_token")?.value)?.accessToken ?? undefined;
 
   // section 3
   const listAnimesTrending = (await anilist.getMediaForThisFormat({

@@ -10,7 +10,13 @@ import { parseGenreParam } from '@/app/lib/search/genres';
 import { displayTitle } from '@/app/lib/titles';
 import { adultQueryVariables, filterMediasWithAdultContent, readShowAdultContent } from './adult-content';
 
-const season = () => ['WINTER', 'SPRING', 'SUMMER', 'FALL'][Math.floor((new Date().getMonth() + 1) / 3) % 4] || 'WINTER';
+const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'] as const;
+
+/**
+ * December is FALL, not WINTER. The old expression shifted the month by one, so
+ * every December row was a season ahead of reality.
+ */
+const season = () => SEASONS[Math.min(3, Math.floor(new Date().getMonth() / 3))];
 const timestamp = (daysAgo: number, firstHour: boolean) => {
   const date = new Date();
   date.setUTCHours(firstHour ? 0 : 23, firstHour ? 1 : 59, firstHour ? 0 : 59, 0);
@@ -48,8 +54,37 @@ export async function getNewReleases(options: MediaOptions = {}): Promise<any[]>
   } catch { return []; }
 }
 
-export async function getReleasingThisWeek(options: MediaOptions = {}) {
-  return getNewReleases({ ...options, format: 'TV', sort: 'TRENDING_DESC', perPage: 10, season: season(), seasonYear: new Date().getFullYear() });
+/**
+ * "Airing This Week": the shows that actually have an episode in the next seven
+ * days, read from `airingSchedules`.
+ *
+ * It used to call getNewReleases with TRENDING_DESC and a season filter, which is
+ * not an airing query at all: it listed whatever was trending in the season
+ * window, including shows that finished months earlier. Sorted by the next
+ * episode so the row reads in airing order, and de-duplicated because a show can
+ * air twice inside the week.
+ */
+export async function getReleasingThisWeek(options: MediaOptions = {}): Promise<any[]> {
+  const { perPage = 50 } = options;
+  const showAdultContent = await shouldShowAdultContent(options.showAdultContent);
+  const variables = { page: 1, perPage, airingAt_greater: timestamp(0, true), airingAt_lesser: timestamp(-7, false) };
+
+  try {
+    const data = await cached('releasing-this-week', variables, 1800, () => anilistFetch<{ Page?: { airingSchedules?: unknown[] } }>(requestAiringSchedule(), variables));
+    const rows = (data.Page?.airingSchedules || []) as Array<{ airingAt: number; media?: { id?: number; isAdult?: boolean } | null }>;
+    const seen = new Set<number>();
+
+    return withoutAdult(rows.filter((row) => row.media && typeof row.media.id === 'number'), showAdultContent)
+      .sort((a, b) => a.airingAt - b.airingAt)
+      .filter((row) => {
+        const id = row.media?.id as number;
+        if (seen.has(id)) return false;
+        seen.add(id);
+
+        return true;
+      })
+      .map((row) => row.media);
+  } catch { return []; }
 }
 
 export async function getReleasingByDaysRange(options: MediaOptions & { days?: number; pageNumber?: number } = {}): Promise<any[]> {
@@ -75,15 +110,40 @@ export async function getTrendingMedia(options: { sort?: string; showAdultConten
   } catch { return []; }
 }
 
+function cachedMediaInfo(id: number) {
+  return unstable_cache(
+    () => anilistFetch<{ Media?: MediaDataFullInfo | null }>(requestMediaById(), { id }).then((data) => data.Media || null),
+    ['anilist', 'media', String(id)],
+    { tags: ['anilist'], revalidate: 10800 },
+  );
+}
+
 export async function getMediaInfo({ id }: { id: number; accessToken?: string }) {
   if (!Number.isInteger(id) || id <= 0) return null;
   try {
-    return await unstable_cache(
-      () => anilistFetch<{ Media?: MediaDataFullInfo | null }>(requestMediaById(), { id }).then((data) => data.Media || null),
-      ['anilist', 'media', String(id)],
-      { tags: ['anilist'], revalidate: 10800 },
-    )();
+    return await cachedMediaInfo(id)();
   } catch { return null; }
+}
+
+/**
+ * getMediaInfo for a page that would otherwise 404.
+ *
+ * Same cache and the same key; the only difference is that a throttle is raised
+ * instead of swallowed. media/[id] and watch/[id] turned a null into notFound(),
+ * so a busy minute told the viewer the anime does not exist. An error page with
+ * "Try again" is honest; a 404 is not. Everything else (API routes, the OG image,
+ * the sitemaps, the manga reader) keeps the plain null-returning getMediaInfo.
+ */
+export async function getMediaInfoForPage({ id }: { id: number }): Promise<MediaDataFullInfo | null> {
+  if (!Number.isInteger(id) || id <= 0) return null;
+
+  try {
+    return await cachedMediaInfo(id)();
+  } catch (error) {
+    if (error instanceof AniListRateLimitedError) throw error;
+
+    return null;
+  }
 }
 
 /**
