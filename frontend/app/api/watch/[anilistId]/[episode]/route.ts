@@ -1,11 +1,23 @@
 import { runInBackground } from "@/app/lib/background";
 import { ANIVEXA_BASE } from "@/app/lib/anivexa/client";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { cookies } from "next/headers";
 import { createAdminClient } from "@/app/lib/supabase/admin";
 import type { Database } from "@/app/lib/supabase/database.types";
 import { getWatchEpisodeResult } from "@/app/lib/watch/episode-data";
 import { importAnime } from "@/app/lib/anime-db/import";
 import { proxyUrl, ProxyNotConfiguredError } from "@/app/lib/proxy/signing";
+import {
+  clientIp,
+  currentBinding,
+  mintSession,
+  readSession,
+  sessionCookie,
+  sessionCookieName,
+  tokenTtlSeconds,
+  turnstileEnabled,
+  verifyTurnstile,
+} from "@/app/lib/proxy/tier1";
 import { normalizeSubtitles } from "@/app/lib/watch/subtitles";
 import { normalizeIntroOutro } from "@/app/lib/watch/intro";
 import { qualifyStream } from "@/app/lib/watch/qualify";
@@ -45,10 +57,87 @@ function backgroundUpdate(query: PromiseLike<any>) {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-const cache = new Map<string, { at: number; value: any; ttl?: number }>();
+const cache = new Map<string, { at: number; value: any; plan?: SigningPlan; ttl?: number }>();
 /** Anivexa answers keep the 5 minute TTL; an ani answer may live 10 minutes. */
 const WATCH_CACHE_TTL_MS = 300_000;
 const ANI_WATCH_CACHE_TTL_MS = 600_000;
+/**
+ * What a cached answer needs in order to be signed for whoever asks for it.
+ *
+ * The cache below is shared by every visitor (its key has no user in it), so it
+ * must NOT hold signed URLs: a token minted for one visitor carries that
+ * visitor's session, subnet and user agent, and handing it to anyone else is a
+ * guaranteed binding mismatch. The cache keeps the upstream targets; the URLs are
+ * minted per response, which also means the cache stops leaking working links.
+ */
+type SigningPlan = {
+  stream: {
+    kind: "manifest" | "segment";
+    u: string;
+    h?: Record<string, string>;
+    f?: string;
+  } | null;
+  thumbnails: { u: string; h?: Record<string, string> } | null;
+  subtitles: Array<{ u: string; h?: Record<string, string> }>;
+};
+
+const expiresIn = (seconds: number) => Math.floor(Date.now() / 1000) + seconds;
+
+/** A cache entry written before the plan existed has nothing to sign. */
+const emptyPlan: SigningPlan = { stream: null, thumbnails: null, subtitles: [] };
+
+async function signWatchResult(
+  result: any,
+  plan: SigningPlan,
+  binding: { s?: string; n?: string; a?: string },
+): Promise<any> {
+  const signed = { ...result };
+
+  if (plan.stream) {
+    signed.url = await proxyUrl(plan.stream.kind, {
+      u: plan.stream.u,
+      h: plan.stream.h,
+      ...(plan.stream.f ? { f: plan.stream.f } : {}),
+      e: expiresIn(tokenTtlSeconds(plan.stream.kind === "manifest" ? "manifest" : "segment")),
+      ...binding,
+    });
+  }
+
+  // Only replace what this plan owns: a result from another branch keeps its own
+  // value instead of being blanked.
+  signed.thumbnails = plan.thumbnails
+    ? {
+        url: await proxyUrl("thumbnailvtt", {
+          u: plan.thumbnails.u,
+          h: plan.thumbnails.h,
+          f: "vtt",
+          e: expiresIn(tokenTtlSeconds("asset")),
+          ...binding,
+        }),
+      }
+    : (result.thumbnails ?? null);
+
+  signed.subtitles = await Promise.all(
+    (result.subtitles || []).map(async (track: any, index: number) => {
+      const source = plan.subtitles[index];
+      if (!source) return track;
+
+      return {
+        ...track,
+        url: await proxyUrl("subtitle", {
+          u: source.u,
+          h: source.h,
+          f: "vtt",
+          e: expiresIn(tokenTtlSeconds("asset")),
+          ...binding,
+        }),
+      };
+    }),
+  );
+
+  return signed;
+}
+
 function watchCacheKey(input: {
   id: string | number;
   episode: string | number;
@@ -269,6 +358,17 @@ export async function GET(
   if (!id || !episode) return json({ error: "invalid_episode" }, 400);
   if (!["sub", "dub"].includes(audio))
     return json({ error: "invalid_audio" }, 400);
+
+  // Tier 1, staged: off unless TURNSTILE_ENFORCE is set AND the client widget is
+  // deployed (docs/proxy-tier1.md). Fails open if Cloudflare is unreachable.
+  if (turnstileEnabled()) {
+    const verdict = await verifyTurnstile(
+      request.headers.get("x-turnstile-token") || url.searchParams.get("turnstile"),
+      clientIp(request),
+    );
+    if (!verdict.ok)
+      return json({ error: "turnstile_failed", reason: verdict.reason }, 403);
+  }
   const ip = (request.headers.get("x-forwarded-for") || "unknown")
       .split(",")[0]
       .trim(),
@@ -287,13 +387,37 @@ export async function GET(
       sublang,
     }),
     cached = cache.get(key);
+
+  // The binding is per request, never cached: the same resolved stream is signed
+  // again for whoever is asking.
+  const existingSession = readSession(request);
+  const session = existingSession ?? mintSession();
+  if (!existingSession) {
+    try {
+      // One cookie, so the token's session survives the segment requests that
+      // follow. httpOnly: nothing in the page needs to read it.
+      cookies().set({
+        name: sessionCookieName(),
+        value: session,
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 43_200,
+      });
+    } catch {
+      // No mutable cookie context: the token still carries the id, and a missing
+      // cookie is not a binding mismatch on its own.
+    }
+  }
+  const binding = await currentBinding(request, session);
+
   if (
     !refresh &&
     !debug &&
     cached &&
     now - cached.at < (cached.ttl ?? WATCH_CACHE_TTL_MS)
   )
-    return json(cached.value);
+    return json(await signWatchResult(cached.value, cached.plan ?? emptyPlan, binding));
   const db: any = createAdminClient();
   if (!db) return json({ error: "database_unavailable" }, 500);
 
@@ -484,37 +608,23 @@ export async function GET(
     servers,
     resolvedAt: new Date().toISOString(),
   };
+  // Built here, signed below: the plan is what the cache stores.
+  const plan: SigningPlan = { stream: null, thumbnails: null, subtitles: [] };
   try {
     if (stream.type === "embed")
       result.embedUrl = stream.embedUrl || stream.url;
     else {
-      result.url = await proxyUrl(
-        stream.type === "hls" ? "manifest" : "segment",
-        {
-          u: stream.url,
-          h: winner.headers,
-          ...(stream.type === "mp4" ? { f: "mp4" } : {}),
-        },
-      );
-      result.thumbnails = normalized.thumbnails
-        ? {
-            url: await proxyUrl("thumbnailvtt", {
-              u: normalized.thumbnails.upstreamUrl,
-              h: winner.headers,
-              f: "vtt",
-            }),
-          }
+      plan.stream = {
+        kind: stream.type === "hls" ? "manifest" : "segment",
+        u: stream.url,
+        h: winner.headers,
+        ...(stream.type === "mp4" ? { f: "mp4" } : {}),
+      };
+      plan.thumbnails = normalized.thumbnails
+        ? { u: normalized.thumbnails.upstreamUrl, h: winner.headers }
         : null;
-      result.subtitles = await Promise.all(
-        subs.map(async (s: any) => ({
-          ...s,
-          url: await proxyUrl("subtitle", {
-            u: s.url,
-            h: winner.headers,
-            f: "vtt",
-          }),
-        })),
-      );
+      plan.subtitles = subs.map((s: any) => ({ u: s.url, h: winner.headers }));
+      result.subtitles = subs.map((s: any) => ({ ...s, url: "" }));
     }
   } catch (error) {
     if (error instanceof ProxyNotConfiguredError && !result.embedUrl)
@@ -542,11 +652,12 @@ export async function GET(
     cache.set(key, {
       at: now,
       value: result,
+      plan,
       ttl:
         winner.provider === ANI_PROVIDER
           ? ANI_WATCH_CACHE_TTL_MS
           : WATCH_CACHE_TTL_MS,
     });
   }
-  return json(result);
+  return json(await signWatchResult(result, plan, binding));
 }

@@ -1,4 +1,5 @@
 import { verifyToken, ProxyNotConfiguredError } from "@/app/lib/proxy/signing";
+import { guardProxyRequest } from "@/app/lib/proxy/tier1";
 import { readResponseText, safeFetch } from "@/app/lib/proxy/upstream";
 
 export const runtime = "edge";
@@ -159,6 +160,10 @@ export async function GET(req: Request) {
       },
     );
   }
+
+  // Tier 1, staged: a subtitle belongs to the same viewer as the stream.
+  const blocked = await guardProxyRequest(req, payload);
+  if (blocked) return blocked;
 
   try {
     const result = await safeFetch(payload.u, {

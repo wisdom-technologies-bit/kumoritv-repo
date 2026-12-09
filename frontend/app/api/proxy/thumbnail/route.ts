@@ -1,12 +1,18 @@
 import { verifyToken, ProxyNotConfiguredError } from "@/app/lib/proxy/signing";
 import { safeFetch } from "@/app/lib/proxy/upstream";
 import { classifyImage } from "@/app/lib/proxy/sniff";
+import { guardProxyRequest } from "@/app/lib/proxy/tier1";
 export const runtime = "edge";
 export async function GET(req: Request) {
   const t = new URL(req.url).searchParams.get("t");
   if (!t) return new Response("invalid or expired token", { status: 403 });
   try {
     const p = await verifyToken(t);
+
+    // Tier 1, staged: a sprite frame is signed for one viewer.
+    const blocked = await guardProxyRequest(req, p);
+    if (blocked) return blocked;
+
     const range = req.headers.get("range");
     const r = await safeFetch(p.u, {
       headers: { ...p.h, ...(range ? { range } : {}) },

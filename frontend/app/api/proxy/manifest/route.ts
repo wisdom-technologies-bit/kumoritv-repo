@@ -8,6 +8,7 @@ import {
   directSegmentHostsFor,
   directSegmentUrl,
 } from "@/app/lib/proxy/direct-segments";
+import { guardProxyRequest, tokenTtlSeconds } from "@/app/lib/proxy/tier1";
 
 export const runtime = "edge";
 
@@ -98,14 +99,32 @@ async function fetchPlaylist(
   throw new Error("upstream blocked");
 }
 
+type Binding = { s?: string; n?: string; a?: string };
+
+/**
+ * Mint a child URL, carrying the parent token's binding and giving each kind its
+ * own lifetime.
+ *
+ * The manifest token is used once, when the player loads the playlist, so it is
+ * short. The segment tokens are minted HERE, inside the playlist, and are the
+ * ones a whole episode spends: they get an hour, because hls.js cannot refresh a
+ * VOD playlist it has already parsed.
+ */
 async function make(
   kind: string,
   url: string,
   base: string,
   headers: Record<string, string>,
+  binding: Binding,
 ) {
   const upstreamUrl = new URL(url, base).toString();
-  const token = await signToken({ u: upstreamUrl, h: headers });
+  const ttl = tokenTtlSeconds(kind === "manifest" ? "manifest" : "segment");
+  const token = await signToken({
+    u: upstreamUrl,
+    h: headers,
+    e: Math.floor(Date.now() / 1000) + ttl,
+    ...binding,
+  });
   return `/api/proxy/${kind}?t=${encodeURIComponent(token)}`;
 }
 
@@ -125,6 +144,13 @@ export async function GET(req: Request) {
       configured ? "proxy_not_configured" : "invalid or expired token",
     );
   }
+
+  // Tier 1, staged: off / shadow / enforce (docs/proxy-tier1.md).
+  const blocked = await guardProxyRequest(req, payload);
+  if (blocked) return blocked;
+
+  // The child URLs belong to the same viewer as the parent token.
+  const binding: Binding = { s: payload.s, n: payload.n, a: payload.a };
 
   try {
     const upstream = await fetchPlaylist(payload.u, payload.h || {});
@@ -173,7 +199,7 @@ export async function GET(req: Request) {
         for (const match of line.matchAll(/URI="([^"]+)"/g)) {
           next = next.replace(
             `URI="${match[1]}"`,
-            `URI="${await make(kind, match[1], upstream.finalUrl, payload.h || {})}"`,
+            `URI="${await make(kind, match[1], upstream.finalUrl, payload.h || {}, binding)}"`,
           );
         }
 
@@ -196,6 +222,7 @@ export async function GET(req: Request) {
             line,
             upstream.finalUrl,
             payload.h || {},
+            binding,
           )),
       );
       variant = false;
