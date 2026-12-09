@@ -24,7 +24,7 @@ yt-dlp, or a player someone points at our proxy.
 | User-agent binding | SHA-256 fingerprint, first 16 hex | A URL pasted into VLC or ffmpeg fails |
 | Per-session quota | `PROXY_SEGMENT_QUOTA_PER_HOUR`, default 3000 | A script pulling faster than real time is cut off |
 | Concurrency cap | `PROXY_SEGMENT_CONCURRENCY`, default 4 | A scraper opening tens of connections is cut off |
-| Turnstile | `TURNSTILE_ENFORCE` + `TURNSTILE_SECRET_KEY` | The endpoint that mints streams can require a challenge |
+| Turnstile | `TURNSTILE_ENFORCE` + `TURNSTILE_SECRET_KEY` + `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | The endpoint that mints streams can require a challenge. The watch page carries the widget (`app/components/Turnstile/StreamChallenge.tsx`), invisible unless Cloudflare asks |
 
 Every check is per isolate. A shared counter would add a network hop to every
 segment, which is the one cost this site cannot pay.
@@ -56,11 +56,13 @@ Do these in order. Each step is one environment variable and needs no deploy.
    `binding_mismatch:<reason>`. Tokens minted before the deploy have no binding;
    they are logged as `legacy_token` and allowed, and they age out on their own
    within one segment lifetime.
-5. **Turnstile, last.** It needs the client widget on the watch page, which is not
+5. **Turnstile, last.** It needs `NEXT_PUBLIC_TURNSTILE_SITE_KEY` in the build and
    in this change. Server verification is ready: it reads `x-turnstile-token` or
    `?turnstile=`, verifies against Cloudflare, and **fails open** if Cloudflare is
-   unreachable or no secret is set. Do not set `TURNSTILE_ENFORCE=1` until the
-   widget ships, or every viewer will be refused.
+   unreachable or no secret is set. The widget is now on the watch page, so the
+   order is: set `NEXT_PUBLIC_TURNSTILE_SITE_KEY` and rebuild, then
+   `TURNSTILE_SECRET_KEY`, then `TURNSTILE_ENFORCE=1`. Setting the last one
+   before the site key is in the build refuses every viewer.
 
 ### Rollback
 
@@ -78,8 +80,9 @@ the player's Retry re-requests `/api/watch/...`, which mints a fresh manifest UR
 
 ## What is still open
 
-- **The Turnstile widget.** Server side is done; the watch page needs the widget
-  and to send its token. Until then `TURNSTILE_ENFORCE` must stay unset.
+- **Nothing on Turnstile.** Server and widget are both shipped. The widget is
+  inert until `NEXT_PUBLIC_TURNSTILE_SITE_KEY` is set in the build, and the route
+  only checks a token once `TURNSTILE_ENFORCE` and `TURNSTILE_SECRET_KEY` are set.
 - **A shared quota across instances.** Per-isolate counters mean a script spread
   over many instances gets many allowances. Stopping that needs a KV or Redis
   counter on the hot path, which is a latency decision, not a coding one.

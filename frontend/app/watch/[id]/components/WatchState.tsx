@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 import { ANI_PROVIDER } from "@/app/lib/ani/constants";
+import { useStreamChallenge } from "@/app/components/Turnstile/StreamChallenge";
+import { challengeHeaders } from "@/app/lib/turnstile/token";
 
 // The UI only ever talks about SERVER names. `provider` stays internal (it is
 // never rendered); it is what the route uses to exclude a dead source.
@@ -146,12 +148,15 @@ export function WatchState({
   episode,
   initialAudio,
   initialSubtitleLanguage,
+  challengeRequired = false,
   children,
 }: {
   anilistId: number;
   episode: number;
   initialAudio: "sub" | "dub";
   initialSubtitleLanguage: string;
+  /** The server sets this when it will actually check a Turnstile token. */
+  challengeRequired?: boolean;
   children: React.ReactNode;
 }) {
   const [audio, setAudio] = useState(initialAudio);
@@ -175,6 +180,9 @@ export function WatchState({
   // player error is far more likely to be an expired URL than a dead source.
   // One forced re-resolve is allowed per episode/audio before ani is excluded.
   const aniRefreshTried = useRef(false);
+  // Invisible unless Cloudflare wants a challenge. Off entirely when the server
+  // is not enforcing, so an unconfigured deploy loads no third-party script.
+  const challenge = useStreamChallenge(challengeRequired);
 
   // `refresh` is per-request on purpose: it must not be replayed by the next
   // failover, only the provider/server/exclude choices are remembered.
@@ -195,11 +203,20 @@ export function WatchState({
       const requestedVariant = options.variant ?? requestRef.current.variant;
       if (requestedVariant) query.set("variant", requestedVariant);
       try {
-        const response = await fetch(
-          `/api/watch/${anilistId}/${episode}?${query}`,
-          { cache: "no-store" },
-        );
-        const body = await response.json();
+        const ask = async (token: string | null) => {
+          const response = await fetch(
+            `/api/watch/${anilistId}/${episode}?${query}`,
+            { cache: "no-store", headers: challengeHeaders(token) },
+          );
+
+          return { response, body: await response.json() };
+        };
+        let { response, body } = await ask(await challenge.getToken());
+        // A token is single use: a stale one is worth exactly one retry, and a
+        // real viewer never sees it because the widget answers invisibly.
+        if (response.status === 403 && body?.error === "turnstile_failed") {
+          ({ response, body } = await ask(await challenge.getToken()));
+        }
         if (!response.ok) throw new Error(body.error || "stream_error");
         setData(body);
         setStatus("ready");
@@ -215,7 +232,7 @@ export function WatchState({
         return false;
       }
     },
-    [anilistId, episode, audio, subtitleLanguage],
+    [anilistId, episode, audio, subtitleLanguage, challenge.getToken],
   );
 
   useEffect(() => {
@@ -429,7 +446,14 @@ export function WatchState({
       offset,
     ],
   );
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={value}>
+      {/* Empty for a real viewer: Turnstile only paints here when it wants a
+          challenge, so this costs no space in the normal case. */}
+      <div ref={challenge.containerRef} data-stream-challenge />
+      {children}
+    </Context.Provider>
+  );
 }
 
 export function useWatchState() {
