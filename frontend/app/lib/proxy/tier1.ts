@@ -111,13 +111,54 @@ export function readSession(req: Request): string | null {
   return value && /^[0-9a-f]{16,64}$/i.test(value) ? value.toLowerCase() : null;
 }
 
-/** The visitor's address, preferring Cloudflare's own header when present. */
-export function clientIp(req: Request): string {
-  const cloudflare = req.headers.get("cf-connecting-ip")?.trim();
-  if (cloudflare) return cloudflare;
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+/** An address we are willing to key a limit on, or "" for anything else. */
+function cleanIp(value: string | null | undefined): string {
+  const raw = (value || "").trim();
+  if (!raw) return "";
 
-  return forwarded || req.headers.get("x-real-ip")?.trim() || "";
+  // Ports and brackets are not part of the identity.
+  const bare = raw.replace(/^\[/, "").replace(/\]$/, "").split("%")[0];
+
+  // IPv4, optionally IPv4-mapped IPv6.
+  const mapped = bare.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  const v4 = mapped ? mapped[1] : bare;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v4)) {
+    const octets = v4.split(".").map(Number);
+    return octets.every((octet) => octet <= 255) ? octets.join(".") : "";
+  }
+
+  // IPv6, loosely: hex groups and colons only. ipSubnet() does the real work.
+  if (bare.includes(":") && /^[0-9a-f:]+$/i.test(bare)) return bare.toLowerCase();
+
+  return "";
+}
+
+/**
+ * The visitor's address, as far as a header can be believed.
+ *
+ * This used to read the FIRST `x-forwarded-for` entry, which is the one the
+ * caller writes. Rotating that header handed every request a fresh rate-limit
+ * bucket and a fresh subnet, so both the resolve limiter and the subnet binding
+ * were optional for anyone who read the source. `cf-connecting-ip` and
+ * `x-real-ip` are written by the proxies we sit behind and overwrite whatever
+ * the client sends. A forwarded list is read from the END for the same reason:
+ * each hop appends, so only the last entry came from a proxy rather than from
+ * the caller.
+ */
+export function clientIp(req: Request): string {
+  const cloudflare = cleanIp(req.headers.get("cf-connecting-ip"));
+  if (cloudflare) return cloudflare;
+
+  const real = cleanIp(req.headers.get("x-real-ip"));
+  if (real) return real;
+
+  const chain = (req.headers.get("x-forwarded-for") || "").split(",");
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const candidate = cleanIp(chain[index]);
+    if (candidate) return candidate;
+  }
+
+  return "";
 }
 
 /**

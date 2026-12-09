@@ -120,11 +120,15 @@ test("IPv4 is checked per /24 and IPv6 per /48", () => {
   assert.equal(ipSubnet(""), "");
 });
 
-test("the client address prefers Cloudflare's header", () => {
+test("the client address prefers Cloudflare's header, and never the caller's entry", () => {
   assert.equal(clientIp(request()), "203.0.113.7");
+  // The first forwarded entry is whatever the caller typed. This test used to
+  // assert it was used, which is the bug: it let a rotated header mint a fresh
+  // rate-limit bucket and a fresh subnet. The last entry is the one a proxy
+  // appended, so that is the one that counts.
   assert.equal(
     clientIp(request({ "cf-connecting-ip": "", "x-forwarded-for": "198.51.100.4, 10.0.0.1" })),
-    "198.51.100.4",
+    "10.0.0.1",
   );
 });
 
@@ -329,4 +333,53 @@ test("an enforced Turnstile rejects a missing token before it calls out", async 
   assert.equal(verdict.ok, false);
   assert.equal(verdict.reason, "missing_token");
   delete process.env.TURNSTILE_SECRET_KEY;
+});
+
+// The limiter and the subnet binding are only as good as the address they read.
+// The header a caller writes must never decide which bucket they land in.
+// `request()` seeds cf-connecting-ip, so these cases build a bare request and
+// add exactly the headers under test.
+function bare(headers: Record<string, string> = {}): Request {
+  return new Request("https://kumoritv.top/api/proxy/segment?t=x", {
+    headers: { "user-agent": UA, ...headers },
+  });
+}
+
+test("cf-connecting-ip wins over a forwarded list the caller wrote", () => {
+  const req = bare({
+    "cf-connecting-ip": "203.0.113.7",
+    "x-forwarded-for": "10.9.9.9, 198.51.100.4",
+  });
+
+  assert.equal(clientIp(req), "203.0.113.7");
+});
+
+test("x-real-ip is used when Cloudflare's header is absent", () => {
+  const req = bare({
+    "x-real-ip": "203.0.113.7",
+    "x-forwarded-for": "10.9.9.9",
+  });
+
+  assert.equal(clientIp(req), "203.0.113.7");
+});
+
+test("a forwarded list is read from the end, where the proxy appended", () => {
+  // The caller prepends a value; the hop we trust appends the real peer.
+  const req = bare({ "x-forwarded-for": "10.9.9.9, 203.0.113.7" });
+
+  assert.equal(clientIp(req), "203.0.113.7");
+});
+
+test("a rotated junk header cannot mint a bucket", () => {
+  for (const junk of ["", "unknown", "not-an-ip", "999.1.1.1", "1.2.3", "<script>"]) {
+    const req = bare({ "x-forwarded-for": junk });
+    assert.equal(clientIp(req), "", `expected "" for ${JSON.stringify(junk)}`);
+  }
+});
+
+test("an IPv4-mapped IPv6 address is the IPv4 client", () => {
+  const req = bare({ "cf-connecting-ip": "::ffff:203.0.113.7" });
+
+  assert.equal(clientIp(req), "203.0.113.7");
+  assert.equal(ipSubnet(clientIp(req)), "203.0.113.0/24");
 });

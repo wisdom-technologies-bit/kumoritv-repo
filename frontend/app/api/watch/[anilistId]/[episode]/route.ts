@@ -369,9 +369,9 @@ export async function GET(
     if (!verdict.ok)
       return json({ error: "turnstile_failed", reason: verdict.reason }, 403);
   }
-  const ip = (request.headers.get("x-forwarded-for") || "unknown")
-      .split(",")[0]
-      .trim(),
+  // The trusted-peer rule from tier1: a caller-supplied header must not be able
+  // to mint itself a fresh bucket.
+  const ip = clientIp(request) || "unknown",
     now = Date.now(),
     recent = (hits.get(ip) || []).filter((t) => now - t < 60000);
   if (recent.length >= 40) return json({ error: "rate_limited" }, 429);
