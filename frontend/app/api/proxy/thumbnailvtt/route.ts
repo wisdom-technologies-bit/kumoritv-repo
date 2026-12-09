@@ -4,12 +4,18 @@ import {
   proxyUrl,
 } from "@/app/lib/proxy/signing";
 import { readResponseText, safeFetch } from "@/app/lib/proxy/upstream";
+import { guardProxyRequest } from "@/app/lib/proxy/tier1";
 export const runtime = "edge";
 export async function GET(req: Request) {
   const token = new URL(req.url).searchParams.get("t");
   if (!token) return new Response("invalid or expired token", { status: 403 });
   try {
     const p = await verifyToken(token);
+
+    // Tier 1, staged: the scrub preview belongs to the same viewer as the stream.
+    const blocked = await guardProxyRequest(req, p);
+    if (blocked) return blocked;
+
     const r = await safeFetch(p.u, { headers: p.h, timeoutMs: 15000 });
     if (!r.response.ok)
       return new Response("upstream fetch failed", { status: 502 });

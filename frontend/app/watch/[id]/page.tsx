@@ -39,6 +39,7 @@ import {
   StatusIcon,
 } from "@/app/media/[id]/components/PageHeading/GridInfo/icons";
 import { WatchState } from "./components/WatchState";
+import { turnstileEnabled } from "@/app/lib/proxy/tier1";
 import { displayTitle } from "@/app/lib/titles";
 import { nextEpisodeNumber } from "@/app/lib/episodes/items";
 import ClipBridge from "./components/ClipBridge";
@@ -186,12 +187,19 @@ export default async function WatchPage({
     comments: commentSummary,
   });
 
+  // The widget only exists when the route would really check it: enforce mode
+  // on, a server secret present, and a site key in this build. Otherwise the
+  // page loads no third-party script at all.
+  const challengeRequired =
+    turnstileEnabled() && Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY);
+
   return (
     <WatchState
       anilistId={id}
       episode={ep}
       initialAudio={audio as "sub" | "dub"}
       initialSubtitleLanguage={lang}
+      challengeRequired={challengeRequired}
     >
       <JsonLd data={jsonLd} />
       <main id={styles.container}>
