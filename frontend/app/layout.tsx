@@ -90,6 +90,18 @@ export default function RootLayout({
               "(function(){try{var m=document.cookie.match(/(?:^|; )media_title_language=(romaji|english|native)/);var l=m?m[1]:localStorage.getItem('media_title_language');if(l!=='romaji'&&l!=='english'&&l!=='native')l='english';document.documentElement.setAttribute('data-title-lang',l);}catch(e){document.documentElement.setAttribute('data-title-lang','english');}})()",
           }}
         />
+        {/* Cloudflare Web Analytics */}
+        <script
+          type="module"
+          src="https://static.cloudflareinsights.com/beacon.min.js"
+          data-cf-beacon='{"token":"c9276700b6704f81aee615078d18bf59"}'
+        />
+        {/* Umami Analytics */}
+        <script
+          defer
+          src="https://cloud.umami.is/script.js"
+          data-website-id="b8bb56ca-85a5-45cb-9bee-84b618d1f0c7"
+        />
         {/* The site's only ad tag: Adcash Autotag, see docs/ads-adcash.md */}
         <AdcashTag
           enabled={adcash.enabled}
