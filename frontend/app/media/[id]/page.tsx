@@ -2,62 +2,44 @@ import { MediaDataFullInfo } from "@/app/ts/interfaces/anilistMediaData";
 import React from "react";
 import styles from "./page.module.css";
 import parse from "html-react-parser";
+import * as MediaCard from "@/app/components/MediaCards/MediaCard";
+import MangaChaptersContainer from "./components/MangaChaptersContainer";
 import ScoreRating from "@/app/components/DynamicAssets/ScoreRating";
 import { headers } from "next/headers";
 import { checkDeviceIsMobile } from "@/app/lib/checkMobileOrDesktop";
-import { convertFromUnix } from "@/app/lib/formatDateUnix";
+import { convertFromUnix, getMediaReleaseDate } from "@/app/lib/formatDateUnix";
+import MediaRelatedContainer from "./components/MediaRelatedContainer";
 import PageHeading from "./components/PageHeading";
+import Reviews from "./components/Reviews";
+import { getMediaInfo, getMediaInfoForPage } from "@/app/lib/anilist/medias.server";
 import { animeName, buildMediaCanonical, buildMediaDescription, buildMediaTitle } from "@/app/lib/seo/titles";
 import { absoluteUrl } from "@/app/lib/seo/text";
 import { anilistStartDateIso, buildMediaJsonLd } from "@/app/lib/seo/jsonld";
 import JsonLd from "@/app/lib/seo/JsonLd";
 import { loadCommentSummary } from "@/app/lib/seo/comments-jsonld";
 import { notFound } from "next/navigation";
+import { readShowAdultContent } from "@/app/lib/anilist/adult-content";
 import { displayTitle } from "@/app/lib/titles";
+import { isYoutubeTrailer } from "@/app/lib/youtube";
 import { originFromHeaders } from "@/app/lib/siteOrigin";
+import YoutubeTrailerFrame from "@/app/components/Trailer/YoutubeTrailerFrame";
 import { Suspense } from "react";
 import EpisodesSection from "./components/EpisodesSection";
 import CommentsSection from "@/app/components/CommentsSection";
+import CastRow from "./components/CastCard";
 import ExpandableText from "@/app/components/ExpandableText";
 import SectionNav, { type SectionNavItem } from "./components/SectionNav";
 import { fillLogoForAnime, readTitleLogo } from "@/app/lib/tmdb/fill";
 import { tmdbConfigured } from "@/app/lib/tmdb/logos";
 import { runInBackground } from "@/app/lib/background";
-import { resolveMediaPage } from "@/app/lib/media/resolve";
-import MediaExtrasMain from "./components/MediaExtras/Main";
-import MediaExtrasAside from "./components/MediaExtras/Aside";
 
 export const maxDuration = 60;
 
-/*
- * This page renders from our own database.
- *
- * It used to render only if an AniList request succeeded, which is why a busy
- * minute showed "Not Found" for an anime that plainly exists, and why the tab
- * title flipped to "Not Found" and back. `resolveMediaPage` reads `anime` and
- * `episodes` first; AniList is only consulted for a title we have not imported
- * yet, and only its explicit "not found" is allowed to become a 404.
- *
- * The decorative sections (cast, related, reviews, similar, trailer, studio)
- * are fetched separately, inside Suspense, and are allowed to be absent.
- */
-
 export async function generateMetadata({ params }: { params: { id: number } }) {
   const id = Number(params.id);
-  const resolved = await resolveMediaPage(id);
+  const mediaData = await getMediaInfo({ id });
+  if (!mediaData) return { title: "Not Found", robots: { index: false, follow: false } };
 
-  // Only a definite "this media does not exist" is a 404.
-  if (resolved.kind === "missing") {
-    return { title: "Not Found", robots: { index: false, follow: false } };
-  }
-
-  // We could not reach a verdict. That says nothing about the anime, so it must
-  // not be labelled missing, and it must not be indexed as if it were real.
-  if (resolved.kind === "unavailable") {
-    return { title: "Anime temporarily unavailable", robots: { index: false, follow: true } };
-  }
-
-  const mediaData = resolved.media;
   const name = animeName(mediaData.title) || `Anime ${id}`;
   const title = buildMediaTitle({
     animeName: name,
@@ -101,34 +83,29 @@ export default async function MediaPage({
   params: { id: number };
   searchParams: { lang?: string };
 }) {
-  const id = Number(params.id);
-  const resolved = await resolveMediaPage(id);
-
-  if (resolved.kind === "missing") {
-    notFound();
-    return null;
-  }
-
-  // AniList did not answer for a title we have not imported yet. That is a
-  // "try again", never a "this does not exist": the error boundary offers the
-  // retry instead of the 404 the old code invented here.
-  if (resolved.kind === "unavailable") {
-    throw new Error("Anime temporarily unavailable");
-  }
-
-  const mediaInfo = resolved.media as MediaDataFullInfo;
-  // On the AniList fallback path the extras are already in hand: hand them to
-  // the sections so they do not ask a second time.
-  const preloadedExtras = resolved.kind === "anilist" ? mediaInfo : null;
-
   const requestHeaders = headers();
   const isOnMobileScreen = checkDeviceIsMobile(requestHeaders) || false;
   // The `origin` YouTube compares against the embedding page. Read from the
   // request so the server and the client render the same src.
   const pageOrigin = originFromHeaders(requestHeaders);
 
+  const mediaInfo = (await getMediaInfoForPage({ id: Number(params.id) })) as MediaDataFullInfo | null;
+  if (!mediaInfo) {
+    notFound();
+    return null;
+  }
+
   // External episode providers are intentionally disabled until task 7a.
   const imdbMediaInfo = undefined;
+
+  // Adult titles stay out of the "similar" and "related" lists while hidden.
+  const showAdultContent = await readShowAdultContent();
+  const recommendationEdges = (mediaInfo.recommendations?.edges || []).filter(
+    (edge: any) => showAdultContent || edge?.node?.mediaRecommendation?.isAdult !== true,
+  );
+  const relatedNodes = (mediaInfo.relations?.nodes || []).filter(
+    (item: any) => showAdultContent || item?.isAdult !== true,
+  );
 
   // Stylised title logo from our own database. Never blocks the page: a missing
   // column, a missing row or a Supabase hiccup all just mean "text title".
@@ -155,14 +132,14 @@ export default async function MediaPage({
   // Tablet and desktop: the wide banner, falling back to the cover.
   const wideImage = bannerImage || coverImage;
 
-  const canonical = buildMediaCanonical(id);
+  const canonical = buildMediaCanonical(params.id);
 
   // Best effort: a failing or slow comments query just omits comment/commentCount.
   const commentSummary = await loadCommentSummary({ anilistId: mediaInfo.id });
 
   const structuredData = buildMediaJsonLd({
     id: mediaInfo.id,
-    name: animeName(mediaInfo.title) || `Anime ${id}`,
+    name: animeName(mediaInfo.title) || `Anime ${params.id}`,
     alternateNames: [mediaInfo.title.romaji, mediaInfo.title.native, mediaInfo.title.english],
     description: mediaInfo.description,
     imageUrl:
@@ -180,25 +157,34 @@ export default async function MediaPage({
     comments: commentSummary,
   });
 
+  // Jump bar: only the sections this title actually renders.
   const isManga = mediaInfo.type == "MANGA";
-  const displayName = displayTitle(mediaInfo.title);
+  const castCount = mediaInfo.characters?.edges?.length || 0;
+  const reviewsCount = mediaInfo.reviews?.nodes?.length || 0;
 
-  // Jump bar: every section the page can render. SectionNav drops the ones that
-  // are not in the DOM, which is how the cast/related/reviews/similar entries
-  // stay honest when AniList has nothing to show.
-  const jumpSections: SectionNavItem[] = [
-    { id: "cast", label: "Cast" },
-    isManga
-      ? {
-          id: "chapters",
-          label: mediaInfo.chapters ? `Chapters (${mediaInfo.chapters})` : "Chapters",
-        }
-      : { id: "episodes", label: mediaInfo.episodes ? `Episodes (${mediaInfo.episodes})` : "Episodes" },
-    { id: "related", label: "Related" },
-    { id: "reviews", label: "Reviews" },
-    { id: "comments", label: "Comments" },
-    { id: "similar", label: "Similar" },
-  ];
+  const jumpSections: SectionNavItem[] = [];
+
+  if (castCount > 0) jumpSections.push({ id: "cast", label: "Cast" });
+
+  if (isManga) {
+    // The chapter count is already on the AniList payload, so it is free.
+    jumpSections.push({
+      id: "chapters",
+      label: mediaInfo.chapters ? `Chapters (${mediaInfo.chapters})` : "Chapters",
+    });
+  } else {
+    jumpSections.push({
+      id: "episodes",
+      label: mediaInfo.episodes ? `Episodes (${mediaInfo.episodes})` : "Episodes",
+    });
+  }
+
+  if (relatedNodes.length > 0) jumpSections.push({ id: "related", label: "Related" });
+  if (reviewsCount > 0) jumpSections.push({ id: "reviews", label: "Reviews" });
+
+  jumpSections.push({ id: "comments", label: "Comments" });
+
+  if (recommendationEdges.length > 0) jumpSections.push({ id: "similar", label: "Similar" });
 
   return (
     <main id={styles.container}>
@@ -227,7 +213,7 @@ export default async function MediaPage({
             ...mediaInfo,
             title: {
               ...mediaInfo.title,
-              userPreferred: displayName,
+              userPreferred: displayTitle(mediaInfo.title),
             },
           }}
         />
@@ -277,17 +263,34 @@ export default async function MediaPage({
               )}
             </section>
 
-            {/* CAST - decorative, from AniList, absent if it is unavailable */}
-            <Suspense fallback={null}>
-              <MediaExtrasMain
-                part="cast"
-                anilistId={mediaInfo.id}
-                mediaType={mediaInfo.type}
-                title={displayName}
-                isManga={isManga}
-                preloaded={preloadedExtras}
-              />
-            </Suspense>
+            {/* CAST */}
+            {castCount > 0 && (
+              <section
+                id={styles.cast_container}
+                className={`${styles.section} ${styles.cast_container}`}
+              >
+                <h2 id="cast" className={styles.heading_style}>
+                  CAST
+                </h2>
+
+                {/* FRONT = CHARACTER, BACK = VOICE ACTOR (TAP OR HOVER TO FLIP) */}
+                <div>
+                  <CastRow
+                    mediaType={mediaInfo.type}
+                    members={mediaInfo.characters.edges.map((character) => ({
+                      characterName: character.node.name.full,
+                      characterImage: character.node.image.large,
+                      voiceActorName:
+                        character.voiceActorRoles?.[0]?.voiceActor?.name?.full ??
+                        null,
+                      voiceActorImage:
+                        character.voiceActorRoles?.[0]?.voiceActor?.image
+                          ?.large ?? null,
+                    }))}
+                  />
+                </div>
+              </section>
+            )}
 
             {!isManga && (
               <section
@@ -295,22 +298,52 @@ export default async function MediaPage({
                 className={styles.section}
               >
                 <Suspense fallback={<p>Episodes are being prepared. Check back soon.</p>}>
-                  <EpisodesSection anilistId={id} format={mediaInfo.format} cover={coverImage} />
+                  <EpisodesSection anilistId={Number(params.id)} format={mediaInfo.format} cover={mediaInfo.coverImage.extraLarge || mediaInfo.coverImage.large} />
                 </Suspense>
               </section>
             )}
 
             {/* CHAPTERS - ONLY FOR MANGAS */}
-            <Suspense fallback={null}>
-              <MediaExtrasMain
-                part="chapters"
-                anilistId={mediaInfo.id}
-                mediaType={mediaInfo.type}
-                title={displayName}
-                isManga={isManga}
-                preloaded={preloadedExtras}
-              />
-            </Suspense>
+            {isManga && (
+              <section className={styles.section}>
+                <h2 id="chapters" className={styles.heading_style}>
+                  CHAPTERS
+                </h2>
+
+                <MangaChaptersContainer
+                  mediaInfo={mediaInfo}
+                  chaptersReadOnAnilist={
+                    mediaInfo.mediaListEntry?.progress || undefined
+                  }
+                />
+              </section>
+            )}
+
+            {/* RELATIONED TO THIS MEDIA */}
+            {relatedNodes[0] && (
+              <section
+                className={`${styles.section} ${styles.related_container}`}
+              >
+                <div className="display_flex_row space_beetween align_items_center display_wrap">
+                  <h2 id="related" className={styles.heading_style}>
+                    RELATED TO {displayTitle(mediaInfo.title).toUpperCase()}
+                  </h2>
+                </div>
+
+                <ul>
+                  <MediaRelatedContainer
+                    mediaList={relatedNodes}
+                  />
+                </ul>
+              </section>
+            )}
+
+            {/* REVIEWS SECTION */}
+            {reviewsCount > 0 && (
+              <div id="reviews" className={styles.section}>
+                <Reviews reviews={mediaInfo.reviews.nodes} />
+              </div>
+            )}
 
             {/* COMMENTS SECTION */}
             <section className={styles.section}>
@@ -327,17 +360,48 @@ export default async function MediaPage({
               />
             </section>
 
-            {/* RELATED / REVIEWS / SIMILAR - decorative, from AniList */}
-            <Suspense fallback={null}>
-              <MediaExtrasMain
-                part="related"
-                anilistId={mediaInfo.id}
-                mediaType={mediaInfo.type}
-                title={displayName}
-                isManga={isManga}
-                preloaded={preloadedExtras}
-              />
-            </Suspense>
+            {/* RECOMMENDATIONS ACCORDING TO THIS MEDIA */}
+            {recommendationEdges[0] && (
+              <section
+                className={`${styles.section} ${styles.similar_container}`}
+              >
+                <h2 id="similar" className={styles.heading_style}>
+                  SIMILAR {mediaInfo.type.toUpperCase()}S YOU MAY LIKE
+                </h2>
+
+                <ul>
+                  {recommendationEdges
+                    .slice(0, 12)
+                    .map((media, key) => (
+                      <li key={key}>
+                        <MediaCard.Container positionIndex={key + 1} onDarkMode>
+                          <MediaCard.MediaImgLink
+                            mediaInfo={media.node.mediaRecommendation}
+                            mediaId={media.node.mediaRecommendation?.id}
+                            title={displayTitle(media.node.mediaRecommendation?.title)}formatOrType={
+                              media.node.mediaRecommendation?.format
+                            }
+                            url={
+                              media.node.mediaRecommendation?.coverImage.large
+                            }
+                          />
+
+                          <MediaCard.SmallTag
+                            seasonYear={
+                              media.node.mediaRecommendation?.seasonYear
+                            }
+                            tags={media.node.mediaRecommendation?.genres[0]}
+                          />
+
+                          <MediaCard.LinkTitle
+                            title={displayTitle(media.node.mediaRecommendation?.title)}id={media.node.mediaRecommendation?.id}
+                          />
+                        </MediaCard.Container>
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            )}
           </div>
 
           <aside id={styles.hype_container}>
@@ -384,17 +448,84 @@ export default async function MediaPage({
               </div>
             )}
 
-            {/* TRAILER + MORE INFO - decorative, from AniList */}
-            <Suspense fallback={null}>
-              <MediaExtrasAside
-                anilistId={mediaInfo.id}
-                title={displayName}
-                pageOrigin={pageOrigin}
-                endDate={mediaInfo.endDate ?? null}
-                hasStartDate={!!mediaInfo.startDate}
-                preloaded={preloadedExtras}
-              />
-            </Suspense>
+            {/* TRAILER */}
+            {isYoutubeTrailer(mediaInfo.trailer) && (
+              <div id={styles.yt_video_container}>
+                <h2 className={styles.heading_style}>TRAILER</h2>
+                <YoutubeTrailerFrame
+                  className="yt_embed_video"
+                  trailer={mediaInfo.trailer}
+                  origin={pageOrigin}
+                  title={displayTitle(mediaInfo.title) + " Trailer"}
+                />
+              </div>
+            )}
+
+            <div id={styles.more_info_container}>
+              <h2 className={styles.heading_style}>MORE INFO</h2>
+
+              <ul>
+                {mediaInfo.endDate?.year && (
+                  <li>
+                    <p>
+                      Ended in
+                      <span>
+                        {getMediaReleaseDate(
+                          mediaInfo.startDate ? mediaInfo.endDate : undefined
+                        )}
+                      </span>
+                    </p>
+                  </li>
+                )}
+
+                {mediaInfo.studios?.edges[0]?.node && (
+                  <li>
+                    <p>
+                      Main Studio{" "}
+                      <span className={styles.color_brand}>
+                        {mediaInfo.studios.edges[0].node.name}
+                      </span>
+                    </p>
+                  </li>
+                )}
+
+                {mediaInfo.trending != 0 && (
+                  <li>
+                    <p>
+                      Trending Level{" "}
+                      <span className={styles.color_brand}>
+                        {mediaInfo.trending}
+                      </span>
+                    </p>
+                  </li>
+                )}
+
+                {mediaInfo.favourites && (
+                  <li>
+                    <p>
+                      Favorited by{" "}
+                      <span>
+                        <span className={styles.color_brand}>
+                          {mediaInfo.favourites.toLocaleString("en-US")}
+                        </span>{" "}
+                        {mediaInfo.favourites == 1 ? "User" : "Users"}
+                      </span>
+                    </p>
+                  </li>
+                )}
+
+                {mediaInfo.hashtag && (
+                  <li>
+                    <p>
+                      Hashtag{" "}
+                      <span className={styles.color_brand}>
+                        {mediaInfo.hashtag.toUpperCase()}
+                      </span>
+                    </p>
+                  </li>
+                )}
+              </ul>
+            </div>
           </aside>
         </section>
         </div>

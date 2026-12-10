@@ -22,12 +22,7 @@ const HERO_CSS = read(
   "app/components/HomePage/HeroCarouselHomePage/carouselComponent.module.css",
 );
 const HOME = read("app/page.tsx");
-// The media page renders its trailer inside the extras boundary now, so the
-// guard has to read both files: the page shell and the aside it renders.
-const MEDIA = [
-  read("app/media/[id]/page.tsx"),
-  read("app/media/[id]/components/MediaExtras/Aside.tsx"),
-].join("\n");
+const MEDIA = read("app/media/[id]/page.tsx");
 const CAROUSEL = read("app/components/HomePage/NavigationThroughMedias/index.tsx");
 const QUERIES = read("app/lib/anilist/queries.ts");
 const NEXT_CONFIG = read("next.config.mjs");
