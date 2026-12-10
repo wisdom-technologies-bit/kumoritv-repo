@@ -21,10 +21,51 @@ export default function SectionNav({ items }: { items: SectionNavItem[] }) {
   const [activeId, setActiveId] = useState<string>(items[0]?.id || "");
   const listRef = useRef<HTMLUListElement | null>(null);
 
+  // The page hands over every section it *can* render, including the ones that
+  // come from AniList and may be missing. A pill whose target is not in the DOM
+  // is dropped, and because those sections stream in, this re-checks whenever
+  // the body changes instead of deciding once on mount.
+  const [presentIds, setPresentIds] = useState<string[]>(() => items.map((item) => item.id));
+
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return;
+
+    let frame = 0;
+
+    const read = () => {
+      frame = 0;
+
+      const next = items.filter((item) => document.getElementById(item.id)).map((item) => item.id);
+
+      setPresentIds((current) =>
+        current.length === next.length && next.every((id, index) => current[index] === id)
+          ? current
+          : next,
+      );
+    };
+
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(read);
+    };
+
+    read();
+
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    return () => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [items]);
+
+  const visibleItems = items.filter((item) => presentIds.includes(item.id));
+
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
 
-    const sections = items
+    const sections = visibleItems
       .map((item) => document.getElementById(item.id))
       .filter((node): node is HTMLElement => node !== null);
 
@@ -42,7 +83,7 @@ export default function SectionNav({ items }: { items: SectionNavItem[] }) {
           else visible.delete(id);
         }
 
-        const next = items.map((item) => item.id).find((id) => visible.has(id));
+        const next = visibleItems.map((item) => item.id).find((id) => visible.has(id));
 
         if (next) setActiveId(next);
       },
@@ -52,7 +93,7 @@ export default function SectionNav({ items }: { items: SectionNavItem[] }) {
     sections.forEach((section) => observer.observe(section));
 
     return () => observer.disconnect();
-  }, [items]);
+  }, [visibleItems]);
 
   // Keep the active pill in view inside the horizontally scrollable bar.
   useEffect(() => {
@@ -92,12 +133,12 @@ export default function SectionNav({ items }: { items: SectionNavItem[] }) {
     setActiveId(id);
   }
 
-  if (!items.length) return null;
+  if (!visibleItems.length) return null;
 
   return (
     <nav id={styles.container} aria-label="Jump to a section">
       <ul ref={listRef}>
-        {items.map((item) => (
+        {visibleItems.map((item) => (
           <li key={item.id}>
             <a
               href={`#${item.id}`}
