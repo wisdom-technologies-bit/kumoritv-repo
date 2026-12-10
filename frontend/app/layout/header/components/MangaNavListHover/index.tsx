@@ -17,14 +17,16 @@ function MangaNavListHover() {
     fetchTrendingMangasList();
   }, []);
 
+  // Same browser-side read as the anime menu: no shared server budget, and a
+  // failure shows the placeholder rather than an empty rail.
   const fetchTrendingMangasList = async () => {
-    const trendingMangas = (await anilist.getMediaForThisFormat({
+    const outcome = await anilist.getBrowseList({
       type: "MANGA",
       format: "MANGA",
       sort: "TRENDING_DESC",
-    })) as MediaData[];
+    });
 
-    setMangaList(trendingMangas);
+    setMangaList(outcome.status === "ok" ? (outcome.results as MediaData[]) : null);
   };
 
   if (!mangaList) {
