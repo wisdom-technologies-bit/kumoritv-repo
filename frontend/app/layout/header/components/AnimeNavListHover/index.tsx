@@ -17,12 +17,12 @@ function AnimeNavListHover() {
     fetchAnimeList();
   }, []);
 
+  // Browser-side read: this menu never waits on, or spends, the server's
+  // AniList budget. A failure shows the placeholder instead of an empty menu.
   async function fetchAnimeList() {
-    const animeList: MediaData[] = (await anilist.getMediaForThisFormat({
-      type: "ANIME",
-    })) as MediaData[];
+    const outcome = await anilist.getBrowseList({ type: "ANIME" });
 
-    setAnimeData(animeList);
+    setAnimeData(outcome.status === "ok" ? (outcome.results as MediaData[]) : null);
   }
 
   if (!animeData) {

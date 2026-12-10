@@ -28,6 +28,9 @@ function SearchFormContainer() {
   const [results, setResults] = useState<MediaData[]>([]);
   const [query, setQuery] = useState<string>("");
   const [activeIndex, setActiveIndex] = useState<number>(-1);
+  // A failed lookup is not "no results": it gets its own state and a retry.
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState<number>(0);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -49,9 +52,14 @@ function SearchFormContainer() {
   }, []);
 
   // Debounced search: the request is aborted as soon as the text changes.
+  //
+  // The dropdown asks AniList directly from the browser, so this visitor's
+  // search never depends on the server's shared AniList budget. A failed call
+  // shows a retry, not the "No results" message a swallowed error used to give.
   useEffect(() => {
     if (!hasQuery) {
       setResults([]);
+      setSearchError(null);
       setIsLoading(false);
       setIsPanelOpen(false);
 
@@ -66,22 +74,29 @@ function SearchFormContainer() {
       abortController.current = controller;
       setIsLoading(true);
       setIsPanelOpen(true);
+      setSearchError(null);
 
-      const found = await anilist.getSeachResults({
+      const outcome = await anilist.getSearchResults({
         query: trimmedQuery,
-        showAdultContent: undefined,
         signal: controller.signal,
       });
 
       if (controller.signal.aborted) return;
 
-      setResults(found);
+      if (outcome.status === "ok") {
+        setResults(outcome.results);
+        setSearchError(null);
+      } else {
+        setResults([]);
+        setSearchError(outcome.message);
+      }
+
       setActiveIndex(-1);
       setIsLoading(false);
     }, SEARCH_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [trimmedQuery, hasQuery]);
+  }, [trimmedQuery, hasQuery, retryToken]);
 
   // A new query starts at the top of the list, never mid-scroll.
   useEffect(() => {
@@ -171,6 +186,7 @@ function SearchFormContainer() {
     abortController.current?.abort();
     setQuery("");
     setResults([]);
+    setSearchError(null);
     setActiveIndex(-1);
     setIsPanelOpen(false);
     inputRef.current?.focus();
@@ -183,7 +199,8 @@ function SearchFormContainer() {
     else clearSearch();
   }
 
-  const showEmptyState = isPanelOpen && !isLoading && hasQuery && results.length === 0;
+  const showEmptyState =
+    isPanelOpen && !isLoading && hasQuery && !searchError && results.length === 0;
 
   return (
     <React.Fragment>
@@ -327,6 +344,23 @@ function SearchFormContainer() {
                     </li>
                   ))}
                 </ul>
+              )}
+
+              {isPanelOpen && !isLoading && hasQuery && searchError && (
+                <div className={styles.empty_state} data-search-error="true">
+                  <p className={styles.empty_title}>Search is not available right now</p>
+                  <p className={styles.empty_text}>
+                    {searchError}. AniList did not answer this time.
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.retry_btn}
+                    data-search-retry="true"
+                    onClick={() => setRetryToken((value) => value + 1)}
+                  >
+                    Try again
+                  </button>
+                </div>
               )}
 
               {showEmptyState && (

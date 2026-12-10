@@ -71,15 +71,23 @@ function normalizeTitles(value: unknown): void {
 
 const SLOT_WINDOW_MS = 60_000;
 const SLOT_POLL_MS = 250;
-const DEFAULT_SLOTS_PER_WINDOW = 60;
+const DEFAULT_SLOTS_PER_WINDOW = 110;
 const DEFAULT_SLOT_WAIT_MS = 2_500;
 
 /**
- * Our own budget per minute, deliberately under AniList's 90 so a burst never
- * reaches their limiter. It used to be 24: one /schedule load is 8 calls, so a
- * couple of page views emptied the window and every request after that was
- * answered with an empty list, or with a 404. Override with
- * ANILIST_SLOTS_PER_MINUTE.
+ * Our own budget per minute.
+ *
+ * It used to be 24: one /schedule load is 8 calls, so a couple of page views
+ * emptied the window and every request after that was answered with an empty
+ * list, or with a 404. It was then raised to 60, still under AniList's own 90.
+ *
+ * Now 110 by default, on purpose: the interactive surfaces (search dropdown,
+ * browse menus) no longer come through here at all, so what is left is the
+ * server-rendered pages and the import pipeline, and a week of schedule plus a
+ * few cold media pages should never queue behind each other. AniList's real
+ * ceiling is 90/min, so expect its 429s first now; anilistFetch already
+ * honours Retry-After, retries once and falls back to the last good answer.
+ * Override with ANILIST_SLOTS_PER_MINUTE.
  */
 function slotBudget(): number {
   const configured = Number(process.env.ANILIST_SLOTS_PER_MINUTE);
